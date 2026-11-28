@@ -5,6 +5,7 @@ torchvision>=0.16
 numpy
 h5py
 tqdm
+matplotlib
 # doar pentru pre-procesare (extragerea features din videoclipuri)
 opencv-python
 librosa

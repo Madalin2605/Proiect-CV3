@@ -19,9 +19,20 @@ src/
     dataset.py          AVEDataset (torch Dataset) + build_dataloaders
   preprocessing/
     extract_features.py videoclip -> features VGG19 (video) si VGGish (audio)
+  models.py             cele 3 retele (audio_only, video_only, av_att) + build_model
+  engine.py             functia de cost, o epoca de antrenare, evaluarea, seed-ul
+  checkpoint.py         salvarea/incarcarea progresului (model, optimizator, scheduler, RNG)
+  plotting.py           graficele: curbe train/val/test, comparatii, matrice de confuzie
+  train.py              antrenarea (cu checkpoint complet si --resume)
+  evaluate.py           testarea pe split-ul de test
 scripts/
   make_splits.py        genereaza data/splits/*.txt
   check_data.py         verifica Dataset-ul si DataLoader-ele
+  model_summary.py      creeaza modelele si afiseaza straturile, formele si parametrii
+runs/
+  <experiment>/         baseline = fara augmentare
+    <configuratie>/seed_<seed>/   rezultatele unei antrenari (vezi "Rezultate")
+    comparison_*.png, test_accuracy.png
 ```
 
 ## Date
@@ -107,3 +118,90 @@ for batch in loaders["train"]:
 
 Pentru resurse limitate: `video_pool=True` (video devine `(B, 10, 512)`) si/sau
 `subset_fraction=0.3` (antrenare pe 30% din train).
+
+## Modelul
+
+Trei configuratii, toate cu iesirea `(B, 10, 29)` (clasa fiecarei secunde):
+
+| configuratie | intrare | arhitectura | parametri |
+|--------------|---------|-------------|----------:|
+| `audio_only` | audio `(B,10,128)` | Bi-LSTM(128) -> MLP 256-64-29 | 282.525 |
+| `video_only` | video `(B,10,7,7,512)` | medie pe 7x7 regiuni -> Bi-LSTM(128) -> MLP 256-64-29 | 675.741 |
+| `av_att` | audio + video | atentie vizuala ghidata de audio -> 2 x Bi-LSTM -> concatenare -> MLP 512-64-29 | 1.335.246 |
+
+`av_att` este arhitectura AVE-Net / A+V+att (Tian et al., ECCV 2018). Rolul fiecarui
+strat este descris in `src/models.py`:
+
+- **Bi-LSTM** (`lstm_audio`, `lstm_video`): contextul temporal - starea fiecarei secunde
+  depinde de secundele anterioare si de cele urmatoare (2 x 128 = 256 valori).
+- **Atentia** (`affine_audio`, `affine_video`, `affine_v`, `affine_g`, `affine_h`): audio si
+  cele 49 de regiuni video sunt proiectate intr-un spatiu comun; pentru fiecare regiune se
+  calculeaza un scor `w_h^T tanh(W_v v_r + W_g a)`, softmax peste regiuni, iar vectorul
+  vizual al secundei este media ponderata a regiunilor (unde in imagine e sursa sunetului).
+- **Fuziunea**: concatenarea iesirilor celor doua Bi-LSTM (256 + 256 = 512).
+- **Clasificatorul** (`L1`, `L2`): MLP aplicat fiecarei secunde, cu 64 de neuroni ascunsi
+  si 29 de iesiri (logits).
+
+Functia de cost implicita (`ave`) este cea din implementarea originala: softmax pe
+logits, apoi `MultiLabelSoftMarginLoss` fata de eticheta one-hot. Alternativa: `ce`
+(entropie incrucisata). Metrica: acuratetea la nivel de segment de 1 s.
+
+## Antrenare, testare, grafice
+
+Parametrii impliciti (`src/config.py`, `TrainingParams`): 300 de epoci, batch 64,
+Adam cu lr 1e-3, StepLR x0.1 la 15000 de pasi, costul `ave`, features nenormalizate,
+fara augmentare, seed 3344. Datele de antrenare sunt amestecate la fiecare epoca.
+
+### Rezultate
+
+Fiecare antrenare scrie in `runs/<experiment>/<configuratie>/seed_<seed>/`:
+
+| fisier | continut | pe git |
+|--------|----------|:------:|
+| `best.pt` | checkpoint complet la cea mai buna acuratete pe validare | nu |
+| `last.pt` | checkpoint complet dupa ultima epoca (pentru `--resume`) | nu |
+| `history.json` | cost si acuratete pe train/validare, lr, durata - pe epoci | da |
+| `results.json` | parametrii si cel mai bun rezultat pe validare | da |
+| `train.log` | jurnalul antrenarii | da |
+| `loss.png`, `accuracy.png` | evolutia costului / acuratetii pe train si validare (+ test) | da |
+| `test_results.json` | metricile pe test si validare, pentru `best` si `last` | da |
+| `confusion_matrix.png` | matricea de confuzie pe test | da |
+| `predictions_<model>.npz` | predictiile si probabilitatile per segment | nu |
+
+In `runs/<experiment>/`: `comparison_loss.png`, `comparison_val_loss.png`,
+`comparison_val_accuracy.png` (curbele configuratiilor suprapuse) si `test_accuracy.png`.
+
+### Checkpoint si reluare
+
+`best.pt` si `last.pt` contin: ponderile, starea optimizatorului (momentele Adam), starea
+scheduler-ului, epoca curenta, cel mai bun rezultat, istoricul curbelor, starea
+generatoarelor aleatoare (Python, NumPy, PyTorch CPU si CUDA) si parametrii antrenarii.
+Fisierul se scrie atomic (temporar + redenumire), deci o intrerupere in timpul salvarii
+nu strica checkpoint-ul anterior. `last.pt` se salveaza dupa fiecare epoca.
+
+Cu `--resume`, antrenarea continua de la epoca urmatoare, cu aceiasi parametri (din
+checkpoint). Pentru ca si starea RNG este restaurata, amestecarea datelor continua
+identic: s-a verificat ca 2 epoci + reluare pana la 4 dau acelasi istoric, valoare cu
+valoare, ca 4 epoci fara intrerupere (pentru `audio_only` si `av_att`).
+
+## Comenzi
+
+Toate se ruleaza din radacina proiectului, cu `.venv` activat.
+
+| comanda | ce face |
+|---------|---------|
+| `python -m scripts.make_splits` | regenereaza `data/splits/*.txt` |
+| `python -m scripts.check_data` | verifica split-urile, distributia claselor si DataLoader-ele |
+| `python -m scripts.model_summary` | creeaza cele 3 modele, afiseaza straturile, formele si parametrii |
+| `python -m src.train --configs audio_only video_only av_att` | antreneaza configuratiile (300 de epoci) |
+| `python -m src.train --configs av_att --resume` | continua antrenarea din `last.pt` |
+| `python -m src.train --configs av_att --resume --epochs 400` | prelungeste o antrenare terminata |
+| `python -m src.train --configs av_att --overwrite` | reia antrenarea de la zero |
+| `python -m src.evaluate --configs audio_only video_only av_att` | testeaza `best.pt` pe test |
+| `python -m src.evaluate --configs av_att --model last` | testeaza modelul din ultima epoca |
+| `python -m src.plotting --experiment baseline` | regenereaza toate graficele unui experiment |
+
+Optiuni utile pentru `src.train`: `--epochs`, `--batch-size`, `--learning-rate`,
+`--weight-decay`, `--lr-step-size`, `--lr-gamma`, `--loss {ave,ce}`, `--normalize`,
+`--augment`, `--val-every`, `--seed`, `--experiment`, `--num-workers`. Ctrl+C opreste
+antrenarea; ultimul checkpoint ramane valid si se poate relua cu `--resume`.

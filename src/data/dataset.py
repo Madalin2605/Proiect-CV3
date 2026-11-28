@@ -132,17 +132,19 @@ def load_or_compute_stats(modality: str, video_pool: bool, **ds_kwargs) -> dict:
 
 
 def build_dataloaders(modality: str = "av", batch_size: int = 64, video_pool: bool = False,
-                      augment: bool = True, num_workers: int = 0, subset_fraction: float = 1.0,
+                      augment: bool = True, normalize: bool = True, num_workers: int = 0,
+                      subset_fraction: float = 1.0, splits=("train", "val", "test"),
                       **ds_kwargs) -> dict[str, DataLoader]:
     """Construieste DataLoader-ele pentru train/val/test.
 
     - normalizarea foloseste statistici calculate doar pe train;
     - augmentarea (zgomot + feature dropout) se aplica doar pe train;
-    - train e amestecat (shuffle), val/test nu.
+    - train e amestecat (shuffle), val/test nu;
+    - normalize=False lasa features brute.
     """
-    stats = load_or_compute_stats(modality, video_pool, **ds_kwargs)
+    stats = load_or_compute_stats(modality, video_pool, **ds_kwargs) if normalize else None
     loaders = {}
-    for split in ("train", "val", "test"):
+    for split in splits:
         is_train = split == "train"
         tf = build_transforms(stats, video_pool, train=is_train and augment)
         ds = AVEDataset(split, modality, transform=tf,

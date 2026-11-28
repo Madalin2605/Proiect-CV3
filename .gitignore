@@ -20,7 +20,7 @@ venv/
 
 # Rezultate
 outputs/
-runs/
+runs/**/*.npz
 
 # IDE / OS
 .vscode/
